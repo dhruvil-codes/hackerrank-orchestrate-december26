@@ -80,9 +80,6 @@ COMPLEX_QUESTION_MARKERS = (
     "unresolved",
     "worst-case",
     "worst case",
-    "a/b",
-    "comparison",
-    "experiment",
     "creative brief",
     "new creative",
     "borrow",
@@ -102,6 +99,14 @@ COMPLEX_QUESTION_MARKERS = (
     "opening shot",
     "opening scene",
     "silent",
+    "visual",
+    "artwork",
+    "edition",
+    "side-profile",
+    "forward-facing",
+    "start date",
+    "review window",
+    "settle in time",
 )
 
 
@@ -112,7 +117,7 @@ def select_case_model(
     config: RuntimeConfig,
     routing: str = "auto",
 ) -> str:
-    """Route multimodal/A/B/complex-constraint cases to Sonnet and clean SQL allocations to Haiku (with auto-escalation)."""
+    """Route ~160-185 hard multimodal/A/B/bundle/bounds/finance/calendar cases to Sonnet and routine SQL cases to Haiku (auto-escalating on verify fail or VLM call)."""
     if routing == "sonnet":
         return config.agent_model
     if routing == "haiku":
@@ -122,25 +127,46 @@ def select_case_model(
     flags = ctx["available_signal_flags"]
     q_low = req["question"].lower()
 
+    # Always Sonnet for VLM/video-window, A/B tests, multi-delivery arms, dual >= secondary,
+    # incentive/net_value/max_confirmed_outcomes with special constraints, or complex prose traps
     if (
         flags["has_ab_tests"]
         or flags["has_video_segments"]
-        or bool(flags["cited_delivery_ids_in_question"])
         or bool(flags["multi_delivery_ad_scope_pairs"])
-        or req["objective"] != "cost_per_outcome"
         or req["secondary_operator"] != "<="
         or req["incentive_cost_usd"] is not None
         or any(tok in q_low for tok in COMPLEX_QUESTION_MARKERS)
     ):
         return config.agent_model
 
+    # Route active ad_limits with complex prose rules (indivisible blocks, signed finance terms, test slots/rosters/dates, visual/crop/trafficking handoffs) to Sonnet
     if flags["has_ad_limits"]:
         lim = db.get_ad_limits(case_id)
         for entry in lim["by_scope_ad"]:
             al = entry.get("active_limit")
             if al:
                 reason_low = str(al.get("reason", "")).lower()
-                if any(k in reason_low for k in ("indivisible", "crop", "finance", "contribution", "slot", "roster", "handoff", "traffick", "edition", "silent", "profile")):
+                if any(
+                    k in reason_low
+                    for k in (
+                        "indivisible",
+                        "no partial",
+                        "crop",
+                        "finance",
+                        "contribution",
+                        "slot",
+                        "roster",
+                        "handoff",
+                        "traffick",
+                        "edition",
+                        "silent",
+                        "profile",
+                        "address",
+                        "storefront",
+                        "per arm",
+                        "setup fee",
+                    )
+                ):
                     return config.agent_model
 
     return config.eval_model
@@ -185,13 +211,14 @@ class CampaignAgent:
         trace_turns: List[Dict[str, Any]] = []
         usage_records: List[Dict[str, Any]] = []
         verify_failures = 0
+        called_live_vlm = False
         final_plan: Optional[Dict[str, Any]] = None
         final_verification: Optional[Dict[str, Any]] = None
 
         max_turns = self.config.max_agent_turns
         for turn_idx in range(1, max_turns + 1):
-            # Escalate to Sonnet automatically if Haiku failed verification on an earlier turn
-            turn_model = self.config.agent_model if verify_failures > 0 else active_model
+            # Escalate to Sonnet automatically if Haiku failed verification OR invoked live VLM inspection
+            turn_model = self.config.agent_model if (verify_failures > 0 or called_live_vlm) else active_model
             resp, usage = await self.llm_client.create_message(
                 model=turn_model,
                 system=SYSTEM_PROMPT,
@@ -295,6 +322,8 @@ class CampaignAgent:
                     }
                 )
 
+                if tname == "inspect_creative_media":
+                    called_live_vlm = True
                 if tname == "submit_campaign_plan":
                     final_verification = tresult.get("verification")
                     if tresult.get("accepted"):

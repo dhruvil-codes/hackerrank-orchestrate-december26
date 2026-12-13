@@ -297,7 +297,7 @@ class ToolDispatcher:
                     "scope_max_spend_usd": d["scope_max_spend_usd"],
                     "ad_id": dl["ad_id"],
                     "delivery_date": dl["delivery_date"],
-                    "spend_usd": dl["spend_usd"],
+                    "historical_spend_usd": dl["spend_usd"],
                     "outcome_report_id": co["report_id"] if co else None,
                     "outcome_reported_on": co["reported_on"] if co else None,
                     "outcome_settles_on": co.get("settles_on") if co else None,

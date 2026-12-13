@@ -662,17 +662,32 @@ class CampaignDB:
             future_rows = [r for r in grp if r["effective_on"] > as_of]
             future_rows.sort(key=lambda r: (r["effective_on"], r["reported_on"]))
 
-            by_scope_ad.append(
-                {
-                    "scope_id": sid,
-                    "ad_id": aid,
-                    "active_limit": active_candidates[0] if active_candidates else None,
-                    "superseded_provisional_limits": active_candidates[1:] if len(active_candidates) > 1 else [],
-                    "future_effective_limits": [
-                        {**fr, "status": "NOT_YET_EFFECTIVE_DO_NOT_APPLY_TODAY"} for fr in future_rows
-                    ],
-                }
-            )
+            active_lim = active_candidates[0] if active_candidates else None
+            entry: Dict[str, Any] = {
+                "scope_id": sid,
+                "ad_id": aid,
+                "active_limit": active_lim,
+                "superseded_provisional_limits": active_candidates[1:] if len(active_candidates) > 1 else [],
+                "future_effective_limits": [
+                    {**fr, "status": "NOT_YET_EFFECTIVE_DO_NOT_APPLY_TODAY"} for fr in future_rows
+                ],
+            }
+            if active_lim and active_lim.get("reason"):
+                rl = str(active_lim["reason"]).lower()
+                if any(
+                    k in rl
+                    for k in (
+                        "signed trafficking handoff",
+                        "same placement sign-off",
+                        "approved package uses the delivered ad",
+                        "apply the limit to the footage that actually played",
+                    )
+                ):
+                    entry["placement_clearance_warning"] = (
+                        "HARD GATE: Verify this ad's actual delivered asset, playback window, copy, and CTA "
+                        "against active_limit.reason BEFORE allocating. Exclude non-compliant ads even if their CPO is lower."
+                    )
+            by_scope_ad.append(entry)
 
         return {
             "case_id": case_id,

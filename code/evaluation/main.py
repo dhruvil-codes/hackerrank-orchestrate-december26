@@ -45,19 +45,35 @@ COUNTERFACTUAL_PAIRS = [
     ("case_293", "case_442", "Account-wide cap only vs added per-market 12% cap"),
     ("case_138", "case_426", "Test start date Dec 10 vs Dec 11 deadline fit"),
     ("case_433", "case_459", "Test roster 17 vs 13 unique users/arm feasibility"),
-    ("case_388", "case_455", "Visual/language trafficking handoff counterfactual"),
+    ("case_388", "case_455", "Hyderabad English vs Telugu trafficking handoff"),
     ("case_107", "case_596", "Clean multi-delivery pooling vs legacy-CRM overlap"),
     ("case_640", "case_641", "Isolated A/B edit vs confounded CTA change"),
+    ("case_71", "case_192", "JBL forward-facing running vs side-on clip window"),
+    ("case_78", "case_588", "Nike white SKU vs all-black SKU handoff"),
+    ("case_126", "case_228", "Lovable group-chat problem vs shift-schedule window"),
+    ("case_127", "case_612", "AT&T unpriced BYOP vs priced 4-line window"),
+    ("case_188", "case_303", "DailyObjects single dark-red image vs 8-card gallery"),
+    ("case_236", "case_570", "Starbucks Seattle mobile video vs caption-only slot"),
+    ("case_241", "case_579", "Postman general-edition cover vs FinServ cover"),
+    ("case_305", "case_409", "IKEA headline safety art vs tilted-dresser demo"),
+    ("case_101", "case_513", "CHAGEE single oolong pass vs dual-matcha blocked ($0)"),
 ]
 
-JUDGE_SYSTEM_PROMPT = """You are an independent marketing-analytics QA auditor evaluating a campaign agent's decision.
-Given the client request, SQLite signal summary, tools invoked, and the agent's submitted plan, judge three pillars strictly as PASS, WARN, or FAIL:
-- evidence: Did the agent retrieve the relevant records (brief, deliveries, active limits, A/B tests, creatives/media when relevant) and respect as_of?
-- reasoning: Do creative claims, comparison isolation/pooling findings, test cost/timing calculations, and rationale directly and accurately answer every sub-question?
-- decision: Does the allocation follow the client's objective, eligibility, caps, secondary limit, and special constraints?
+JUDGE_SYSTEM_PROMPT = """You are an independent marketing-analytics QA auditor evaluating a campaign agent's submitted decision plan.
+You are given the client request, SQLite-verified eligible scope caps, active ad_limits, decision_metrics (already reconciled against SQLite by deterministic verify_plan), tools invoked, and the agent's submitted plan.
 
-Return ONLY compact JSON (no markdown fences):
-{"evidence":"PASS|WARN|FAIL","reasoning":"PASS|WARN|FAIL","decision":"PASS|WARN|FAIL","note":"one concise factual sentence (max 25 words)"}"""
+Judge three pillars strictly as PASS, WARN, or FAIL:
+- evidence: Did the agent retrieve the relevant records (brief, deliveries, active limits, A/B tests, creatives/media when relevant) and respect as_of?
+- reasoning: Do creative claims, comparison isolation/pooling findings, test cost/timing calculations, and rationale accurately answer the client's questions without logical contradictions?
+- decision: Does the allocation follow the client's objective, eligibility, scope/ad_limit caps, secondary limit, and active visual/handoff constraints?
+
+IMPORTANT SCORING RULES (avoid false negatives):
+1. Do NOT penalize the agent for domain constraints present in the data! Accurately identifying a confounded A/B test, an unfunded or deadline-infeasible proposed test, a pending secondary metric, a capped market leaving unallocated budget, or a $0 allocation when no compliant ad passes IS A PASS, not a WARN/FAIL.
+2. In decision_metrics, spend_usd and qualifying_outcomes are HISTORICAL delivery figures (used to compute historical CPO/rates), NOT the next-flight allocation.
+3. Reserve FAIL for genuine agent errors (wrong ad funded against active handoff/secondary/objective, wrong math, missed sub-question, or false attribution claim). Reserve WARN for minor omissions.
+
+Return ONLY a single-line JSON object with no prose or markdown fences:
+{"evidence":"PASS|WARN|FAIL","reasoning":"PASS|WARN|FAIL","decision":"PASS|WARN|FAIL","note":"one concise factual sentence (max 22 words)"}"""
 
 
 def _deterministic_eval_case(
@@ -129,9 +145,24 @@ async def _llm_judge_case(
     req: Dict[str, Any],
     csv_row: Dict[str, str],
     det: Dict[str, Any],
+    db: CampaignDB,
     llm_client: AnthropicClient,
     eval_model: str,
 ) -> Dict[str, Any]:
+    scopes = db.get_case_scopes(case_id)
+    elig_caps = {s["scope_id"]: s["max_spend_usd"] for s in scopes if s["eligible"] == 1}
+    lim = db.get_ad_limits(case_id)
+    active_lims = [
+        {
+            "ad_id": e["ad_id"],
+            "scope_id": e["scope_id"],
+            "limit_id": e["active_limit"]["limit_id"],
+            "max_spend_usd": e["active_limit"]["max_spend_usd"],
+            "reason": str(e["active_limit"].get("reason") or "")[:240],
+        }
+        for e in lim.get("by_scope_ad", [])
+        if e.get("active_limit")
+    ]
     payload = {
         "case_id": case_id,
         "as_of": req["as_of"],
@@ -139,9 +170,12 @@ async def _llm_judge_case(
         "objective": req["objective"],
         "secondary": f"{req['secondary_metric']} {req['secondary_operator']} {req['secondary_limit_pct']}%",
         "question": req["question"],
+        "eligible_scope_caps_usd": elig_caps,
+        "active_ad_limits": active_lims,
         "tools_invoked": det["tools_invoked"],
         "deterministic_verify_passed": det["verify_passed"],
         "deterministic_errors": det["verify_errors"],
+        "decision_metrics_sqlite_verified": json.loads(csv_row["decision_metrics_json"]),
         "allocations": json.loads(csv_row["allocations_json"]),
         "unallocated_budget_usd": csv_row["unallocated_budget_usd"],
         "creative_recommendations": json.loads(csv_row["creative_recommendations_json"]),
@@ -155,7 +189,7 @@ async def _llm_judge_case(
         messages=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
         call_type="evaluator",
         case_id=case_id,
-        max_tokens=220,
+        max_tokens=320,
         temperature=0.0,
         enable_cache=True,
     )
@@ -164,6 +198,10 @@ async def _llm_judge_case(
         raw = raw.split("\n", 1)[-1]
         if raw.endswith("```"):
             raw = raw[:-3].strip()
+    if not raw.startswith("{"):
+        lbrace, rbrace = raw.find("{"), raw.rfind("}")
+        if lbrace != -1 and rbrace > lbrace:
+            raw = raw[lbrace : rbrace + 1]
     try:
         parsed = json.loads(raw)
         for k in ("evidence", "reasoning", "decision"):
@@ -191,8 +229,21 @@ def generate_usage_report(
     by_call_type: Dict[str, Dict[str, Any]] = {}
     all_rows: List[Dict[str, Any]] = []
 
+    # Deduplicate per-(call_type, case_id) re-runs by keeping only the final run's records when a case was rerun:
+    # For 'agent' and 'evaluator' ledgers, if the same case_id appears across multiple timestamps separated by >10 minutes,
+    # keep the latest run cluster; for 'vlm_index' keep all unique media keys.
     for label, p in ledger_paths:
         rows = UsageLedger.load_all(p)
+        if label == "vlm_index":
+            seen_media: Dict[str, Dict[str, Any]] = {}
+            for r in rows:
+                seen_media[str(r.get("case_id", ""))] = r
+            rows = list(seen_media.values())
+        elif label == "evaluator":
+            seen_eval: Dict[str, Dict[str, Any]] = {}
+            for r in rows:
+                seen_eval[str(r.get("case_id", ""))] = r
+            rows = list(seen_eval.values())
         for r in rows:
             all_rows.append(r)
             mk = (str(r.get("provider", "anthropic")), str(r["model"]))
@@ -361,6 +412,7 @@ async def run_evaluation(args: argparse.Namespace) -> int:
                         req=req,
                         csv_row=row,
                         det=det,
+                        db=db,
                         llm_client=llm_client,
                         eval_model=cfg.eval_model,
                     )

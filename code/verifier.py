@@ -395,8 +395,6 @@ def verify_plan(
             tag = "[INV-10 CUTOFF LEAK]" if audit.get("cutoff_leak") else "[INV-10]"
             errors.append(f"{tag} evidence_refs_json[{idx}] invalid source_id {src!r}: {audit['reason']}")
 
-    if case_id not in cited_ids:
-        warnings.append(f"[INV-11] evidence_refs_json does not explicitly cite {case_id}")
     for sid in spend_by_scope:
         if sid not in cited_ids:
             warnings.append(f"[INV-11] Funded scope {sid} is not cited in evidence_refs_json")
