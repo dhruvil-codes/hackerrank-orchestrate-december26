@@ -1,29 +1,29 @@
 # Token Usage and Cost Report
 
-- **Generated (UTC):** 2026-12-13T10:07:21.836838+00:00
+- **Generated (UTC):** 2026-12-13T10:14:57.019820+00:00
 - **Scored Requests Evaluated:** 500
-- **Total Model Calls:** 2,470
-- **Total Input Tokens (uncached + cache write + cache read):** 16,600,769 (3,458,662 uncached, 1,517,058 cache write, 11,625,049 cache read)
-- **Total Output Tokens:** 1,498,818
-- **Total Tokens:** 18,099,587
-- **Average Tokens per Request:** 36,199.2
-- **Estimated Total Cost (USD):** $28.3703
-- **Estimated Average Cost per Request (USD):** $0.05674
+- **Total Model Calls:** 2,479
+- **Total Input Tokens (uncached + cache write + cache read):** 17,292,430 (4,080,178 uncached, 1,531,589 cache write, 11,680,663 cache read)
+- **Total Output Tokens:** 1,520,503
+- **Total Tokens:** 18,812,933
+- **Average Tokens per Request:** 37,625.9
+- **Estimated Total Cost (USD):** $29.1240
+- **Estimated Average Cost per Request (USD):** $0.05825
 
 ## Per-Model Breakdown
 
 | Provider | Model | Calls | Uncached Input | Cache Write | Cache Read | Total Input | Output | Total Tokens | Avg Tokens/Req | Est. Cost (USD) | Avg Cost/Req |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| anthropic | `claude-haiku-4-5-20251001` | 1,444 | 1,616,730 | 811,890 | 5,990,526 | 8,419,146 | 720,312 | 9,139,458 | 18,278.9 | $6.8322 | $0.01366 |
+| anthropic | `claude-haiku-4-5-20251001` | 1,453 | 2,238,246 | 826,421 | 6,046,140 | 9,110,807 | 741,997 | 9,852,804 | 19,705.6 | $7.5859 | $0.01517 |
 | anthropic | `claude-sonnet-4-6` | 1,026 | 1,841,932 | 705,168 | 5,634,523 | 8,181,623 | 778,506 | 8,960,129 | 17,920.3 | $21.5381 | $0.04308 |
-| **TOTAL** | **All Models** | **2,470** | **3,458,662** | **1,517,058** | **11,625,049** | **16,600,769** | **1,498,818** | **18,099,587** | **36,199.2** | **$28.3703** | **$0.05674** |
+| **TOTAL** | **All Models** | **2,479** | **4,080,178** | **1,531,589** | **11,680,663** | **17,292,430** | **1,520,503** | **18,812,933** | **37,625.9** | **$29.1240** | **$0.05825** |
 
 ## Breakdown by Pipeline Stage
 
 | Stage (`call_type`) | Calls | Total Input Tokens | Output Tokens | Total Tokens | Est. Cost (USD) |
 |---|---:|---:|---:|---:|---:|
-| `agent` | 1,788 | 15,543,004 | 1,355,665 | 16,898,669 | $25.1273 |
-| `evaluator` | 500 | 825,361 | 42,689 | 868,050 | $1.0388 |
+| `agent` | 1,797 | 15,618,359 | 1,362,310 | 16,980,669 | $25.1895 |
+| `evaluator` | 500 | 1,441,667 | 57,729 | 1,499,396 | $1.7303 |
 | `vlm_index` | 80 | 99,347 | 48,281 | 147,628 | $1.0223 |
 | `vlm_tool` | 102 | 133,057 | 52,183 | 185,240 | $1.1819 |
 

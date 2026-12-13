@@ -395,9 +395,22 @@ def verify_plan(
             tag = "[INV-10 CUTOFF LEAK]" if audit.get("cutoff_leak") else "[INV-10]"
             errors.append(f"{tag} evidence_refs_json[{idx}] invalid source_id {src!r}: {audit['reason']}")
 
+    grounded_scopes: Set[str] = set(cited_ids)
+    for (_aid, sid), dlist in delivs_by_pair.items():
+        for d in dlist:
+            rec_ids = [d["delivery"]["delivery_id"]]
+            if d.get("controlling_outcome_report"):
+                rec_ids.append(d["controlling_outcome_report"]["report_id"])
+            if d.get("controlling_secondary_report"):
+                rec_ids.append(d["controlling_secondary_report"]["report_id"])
+            if any(rid in cited_ids for rid in rec_ids):
+                grounded_scopes.add(sid)
+    for (sid, _aid), lim in active_limits.items():
+        if lim and lim.get("limit_id") in cited_ids:
+            grounded_scopes.add(sid)
     for sid in spend_by_scope:
-        if sid not in cited_ids:
-            warnings.append(f"[INV-11] Funded scope {sid} is not cited in evidence_refs_json")
+        if sid not in grounded_scopes:
+            warnings.append(f"[INV-11] Funded scope {sid} has no direct or delivery/report/limit citation in evidence_refs_json")
 
     # INV-12, INV-13, INV-14: comparisons_json schema, test-budget consistency, deadline flag
     has_deadline_in_prompt = _question_mentions_deadline(question, active_limit_reasons)

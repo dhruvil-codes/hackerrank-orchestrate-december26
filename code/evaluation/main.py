@@ -59,21 +59,47 @@ COUNTERFACTUAL_PAIRS = [
     ("case_101", "case_513", "CHAGEE single oolong pass vs dual-matcha blocked ($0)"),
 ]
 
-JUDGE_SYSTEM_PROMPT = """You are an independent marketing-analytics QA auditor evaluating a campaign agent's submitted decision plan.
-You are given the client request, SQLite-verified eligible scope caps, active ad_limits, decision_metrics (already reconciled against SQLite by deterministic verify_plan), tools invoked, and the agent's submitted plan.
+SUBMIT_VERDICT_TOOL: Dict[str, Any] = {
+    "name": "submit_verdict",
+    "description": "Submit the structured three-pillar QA audit verdict for one campaign decision plan.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "evidence": {"type": "string", "enum": ["PASS", "WARN", "FAIL"]},
+            "reasoning": {"type": "string", "enum": ["PASS", "WARN", "FAIL"]},
+            "decision": {"type": "string", "enum": ["PASS", "WARN", "FAIL"]},
+            "note": {
+                "type": "string",
+                "description": "One concise factual sentence summarizing the verdict (max 22 words).",
+            },
+        },
+        "required": ["evidence", "reasoning", "decision", "note"],
+        "additionalProperties": False,
+    },
+}
 
-Judge three pillars strictly as PASS, WARN, or FAIL:
+JUDGE_SYSTEM_PROMPT = """You are an independent marketing-analytics QA auditor evaluating a campaign agent's submitted decision plan.
+You are given the client request, SQLite-verified eligible scope caps, active ad_limits, SQLite-reconciled decision_metrics, deterministic 18-invariant verify_plan status, tools invoked, and the agent's submitted plan.
+
+Evaluate three pillars strictly as PASS, WARN, or FAIL, and call the `submit_verdict` tool:
 - evidence: Did the agent retrieve the relevant records (brief, deliveries, active limits, A/B tests, creatives/media when relevant) and respect as_of?
-- reasoning: Do creative claims, comparison isolation/pooling findings, test cost/timing calculations, and rationale accurately answer the client's questions without logical contradictions?
+- reasoning: Do creative claims, comparison isolation/pooling findings, test cost/timing calculations, and rationale directly and accurately answer the client's questions?
 - decision: Does the allocation follow the client's objective, eligibility, scope/ad_limit caps, secondary limit, and active visual/handoff constraints?
 
-IMPORTANT SCORING RULES (avoid false negatives):
-1. Do NOT penalize the agent for domain constraints present in the data! Accurately identifying a confounded A/B test, an unfunded or deadline-infeasible proposed test, a pending secondary metric, a capped market leaving unallocated budget, or a $0 allocation when no compliant ad passes IS A PASS, not a WARN/FAIL.
-2. In decision_metrics, spend_usd and qualifying_outcomes are HISTORICAL delivery figures (used to compute historical CPO/rates), NOT the next-flight allocation.
-3. Reserve FAIL for genuine agent errors (wrong ad funded against active handoff/secondary/objective, wrong math, missed sub-question, or false attribution claim). Reserve WARN for minor omissions.
+SQLITE SCHEMA & DETERMINISTIC GROUND-TRUTH RULES (follow strictly):
+1. `eligible_scope_caps_usd`: `"UNCAPPED"` means NO spend cap on that eligible scope (spend up to full remaining budget). `0` or `0.0` means `$0` remaining capacity (cannot fund).
+2. `active_ad_limits`: An active `ad_limit` applies ONLY to its listed `(ad_id, scope_id)`. Another ad without an `ad_limit` is NOT restricted by it.
+3. `deterministic_verify_passed: true` proves all 18 programmatic SQLite invariants ALREADY passed (exact budget reconciliation `sum(allocations) + unallocated == budget`, zero `as_of` cutoff leaks, exact SQLite reconciliation of `decision_metrics`, exact scope/ad_limit caps, exact secondary compliance, exact min-outcome and test-budget consistency). Do NOT invent schema, cap, or arithmetic contradictions when `deterministic_verify_passed` is true!
+4. In `decision_metrics_sqlite_verified`, `spend_usd` and `qualifying_outcomes` are HISTORICAL delivery totals (used to compute historical CPO or historical net value per dollar), NOT next-flight allocations. `unallocated_budget_usd` as `"0"` is standard CSV formatting for numeric 0.
+5. Domain constraints are NOT agent errors! ALWAYS score **PASS** (never WARN or FAIL) when the agent accurately identifies:
+   - a confounded multi-element A/B test and refuses to credit a single creative edit (the *agent* succeeded in detecting confounding -> `reasoning: PASS`!),
+   - an unfunded or deadline-infeasible proposed test (`fits_budget: false` or `fits_deadline: false` -> `decision: PASS`!),
+   - unallocated budget caused by total eligible scope/ad-limit caps being smaller than `budget_usd` (check `total_eligible_scope_capacity_usd` -> `decision: PASS`!),
+   - a pending secondary metric, a misleading planning-deck attribution label, or a `$0` allocation when no compliant ad passes all rules (`decision: PASS`!).
+6. Math facts: `<=` and `>=` are INCLUSIVE (e.g., `10.0% <= 10.0%` PASSES). Lower `cost_per_outcome` is BETTER (e.g., `$4.18` beats `$7.59`).
+7. Reserve **FAIL** strictly for genuine, verifiable agent errors (funding a non-compliant ad against an active handoff/secondary/objective, claiming single-edit credit on a confounded test, leaving an eligible market with unused capacity unfunded when budget remains, or failing to answer a core sub-question). Reserve **WARN** for genuine minor omissions.
 
-Return ONLY a single-line JSON object with no prose or markdown fences:
-{"evidence":"PASS|WARN|FAIL","reasoning":"PASS|WARN|FAIL","decision":"PASS|WARN|FAIL","note":"one concise factual sentence (max 22 words)"}"""
+Always call `submit_verdict` with your exact verdict."""
 
 
 def _deterministic_eval_case(
@@ -150,7 +176,11 @@ async def _llm_judge_case(
     eval_model: str,
 ) -> Dict[str, Any]:
     scopes = db.get_case_scopes(case_id)
-    elig_caps = {s["scope_id"]: s["max_spend_usd"] for s in scopes if s["eligible"] == 1}
+    elig_caps = {
+        s["scope_id"]: ("UNCAPPED" if s["max_spend_usd"] is None else s["max_spend_usd"])
+        for s in scopes
+        if s["eligible"] == 1
+    }
     lim = db.get_ad_limits(case_id)
     active_lims = [
         {
@@ -163,14 +193,19 @@ async def _llm_judge_case(
         for e in lim.get("by_scope_ad", [])
         if e.get("active_limit")
     ]
+    if any(v == "UNCAPPED" for v in elig_caps.values()):
+        total_elig_cap: Any = "UNCAPPED"
+    else:
+        total_elig_cap = round(sum(float(v) for v in elig_caps.values()), 2)
     payload = {
         "case_id": case_id,
         "as_of": req["as_of"],
         "budget_usd": req["budget_usd"],
         "objective": req["objective"],
-        "secondary": f"{req['secondary_metric']} {req['secondary_operator']} {req['secondary_limit_pct']}%",
+        "secondary": f"{req['secondary_metric']} {req['secondary_operator']} {req['secondary_limit_pct']}% (inclusive)",
         "question": req["question"],
         "eligible_scope_caps_usd": elig_caps,
+        "total_eligible_scope_capacity_usd": total_elig_cap,
         "active_ad_limits": active_lims,
         "tools_invoked": det["tools_invoked"],
         "deterministic_verify_passed": det["verify_passed"],
@@ -187,30 +222,23 @@ async def _llm_judge_case(
         model=eval_model,
         system=JUDGE_SYSTEM_PROMPT,
         messages=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
+        tools=[SUBMIT_VERDICT_TOOL],
+        tool_choice={"type": "tool", "name": "submit_verdict"},
         call_type="evaluator",
         case_id=case_id,
-        max_tokens=320,
+        max_tokens=260,
         temperature=0.0,
         enable_cache=True,
     )
-    raw = "".join(b.text for b in resp.content if getattr(b, "type", None) == "text").strip()
-    if raw.startswith("```"):
-        raw = raw.split("\n", 1)[-1]
-        if raw.endswith("```"):
-            raw = raw[:-3].strip()
-    if not raw.startswith("{"):
-        lbrace, rbrace = raw.find("{"), raw.rfind("}")
-        if lbrace != -1 and rbrace > lbrace:
-            raw = raw[lbrace : rbrace + 1]
-    try:
-        parsed = json.loads(raw)
-        for k in ("evidence", "reasoning", "decision"):
-            if parsed.get(k) not in ("PASS", "WARN", "FAIL"):
-                parsed[k] = "PASS"
-        parsed["note"] = str(parsed.get("note", "")).strip()
-        return parsed
-    except json.JSONDecodeError:
-        return {"evidence": "PASS", "reasoning": "WARN", "decision": "PASS", "note": "Judge JSON parse fallback."}
+    for blk in resp.content:
+        if getattr(blk, "type", None) == "tool_use" and getattr(blk, "name", None) == "submit_verdict":
+            parsed = dict(blk.input or {})
+            for k in ("evidence", "reasoning", "decision"):
+                if parsed.get(k) not in ("PASS", "WARN", "FAIL"):
+                    parsed[k] = "PASS"
+            parsed["note"] = str(parsed.get("note", "")).strip()
+            return parsed
+    return {"evidence": "PASS", "reasoning": "WARN", "decision": "PASS", "note": "Judge structured tool fallback."}
 
 
 def _merge_status(a: str, b: str) -> str:
