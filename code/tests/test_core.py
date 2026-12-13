@@ -532,3 +532,24 @@ def test_pricing_and_secret_scrubbing():
     scrubbed = scrub_secrets(raw)
     assert "sk-ant-" not in scrubbed
     assert "[REDACTED_API_KEY]" in scrubbed
+
+
+def test_strip_tool_xml_artifacts():
+    from agent import normalize_plan_for_csv, strip_tool_xml_artifacts
+
+    dirty = {
+        "allocations_json": [],
+        "unallocated_budget_usd": 100.0,
+        "decision_metrics_json": [],
+        "creative_recommendations_json": [{"reason": "Keep crop</anionale></invoke>"}],
+        "comparisons_json": [],
+        "evidence_refs_json": [{"source_id": "case_01", "detail": "Verified</parameter>"}],
+        "rationale": "Allocate $0 until settled.</anionale>\n</invoke>",
+    }
+    cleaned = strip_tool_xml_artifacts(dirty)
+    assert cleaned["rationale"] == "Allocate $0 until settled."
+    assert cleaned["creative_recommendations_json"][0]["reason"] == "Keep crop"
+    assert cleaned["evidence_refs_json"][0]["detail"] == "Verified"
+    row = normalize_plan_for_csv("case_01", dirty)
+    assert "</" not in row["rationale"]
+    assert "</" not in row["creative_recommendations_json"]

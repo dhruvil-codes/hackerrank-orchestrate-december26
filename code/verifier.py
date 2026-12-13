@@ -306,7 +306,20 @@ def verify_plan(
                 ppv = pooled_by_pair[(aid, sid)]["pooled_primary"]["value"]
                 if ppv is not None:
                     gt_p_vals.append(float(ppv))
-            # For net_value when CSV outcome_value_usd is NULL (prompt/ad_limit supplies signed finance terms), gt_p_vals is empty -> skip false error
+            # When CSV outcome_value_usd is NULL for net_value, also verify prompt-supplied per-ad signed contribution arithmetic
+            if not gt_p_vals and req["objective"] == "net_value":
+                inc = float(req["incentive_cost_usd"] or 0.0)
+                contrib_matches = re.findall(
+                    r"\$(\d+(?:\.\d+)?)\s+(?:per\s+qualifying\s+unit\s+)?for\s+(ad_\d+)",
+                    question,
+                )
+                contrib_map = {m_ad: float(m_val) for m_val, m_ad in contrib_matches}
+                if aid in contrib_map:
+                    for d in delivs_by_pair[(aid, sid)]:
+                        qo = d.get("qualifying_outcomes")
+                        sp = d["delivery"].get("spend_usd")
+                        if qo is not None and sp is not None:
+                            gt_p_vals.append(round(int(qo) * (contrib_map[aid] - inc) - float(sp), 2))
             if gt_p_vals:
                 claimed_p = float(prim["value"])
                 if not any(abs(claimed_p - gv) <= 0.05 for gv in gt_p_vals):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -28,20 +29,40 @@ def _clean_number(val: Any) -> Any:
     return val
 
 
+_TOOL_XML_ARTIFACT_RE = re.compile(
+    r"</?(?:anionale|rationale|invoke|parameter|function_calls|antml:[^>s]+)[^>]*>"
+)
+_TRAILING_XML_TAG_RE = re.compile(r"(?:s*</[a-zA-Z][a-zA-Z0-9_:-]*>)+s*$")
+
+
+def strip_tool_xml_artifacts(obj: Any) -> Any:
+    """Recursively remove stray model tool-call XML artifacts from plan strings."""
+    if isinstance(obj, str):
+        cleaned = _TOOL_XML_ARTIFACT_RE.sub("", obj)
+        cleaned = _TRAILING_XML_TAG_RE.sub("", cleaned)
+        return cleaned.strip()
+    if isinstance(obj, list):
+        return [strip_tool_xml_artifacts(v) for v in obj]
+    if isinstance(obj, dict):
+        return {k: strip_tool_xml_artifacts(v) for k, v in obj.items()}
+    return obj
+
+
 def normalize_plan_for_csv(case_id: str, plan: Dict[str, Any]) -> Dict[str, str]:
     """Convert a verified plan dict into exact CSV row fields (compact single-line JSON)."""
-    unalloc = _clean_number(float(plan["unallocated_budget_usd"]))
+    clean_plan = strip_tool_xml_artifacts(plan)
+    unalloc = _clean_number(float(clean_plan["unallocated_budget_usd"]))
     return {
         "case_id": case_id,
-        "allocations_json": json.dumps(plan["allocations_json"], ensure_ascii=False, separators=(",", ":")),
+        "allocations_json": json.dumps(clean_plan["allocations_json"], ensure_ascii=False, separators=(",", ":")),
         "unallocated_budget_usd": str(unalloc),
-        "decision_metrics_json": json.dumps(plan["decision_metrics_json"], ensure_ascii=False, separators=(",", ":")),
+        "decision_metrics_json": json.dumps(clean_plan["decision_metrics_json"], ensure_ascii=False, separators=(",", ":")),
         "creative_recommendations_json": json.dumps(
-            plan["creative_recommendations_json"], ensure_ascii=False, separators=(",", ":")
+            clean_plan["creative_recommendations_json"], ensure_ascii=False, separators=(",", ":")
         ),
-        "comparisons_json": json.dumps(plan["comparisons_json"], ensure_ascii=False, separators=(",", ":")),
-        "evidence_refs_json": json.dumps(plan["evidence_refs_json"], ensure_ascii=False, separators=(",", ":")),
-        "rationale": " ".join(str(plan["rationale"]).splitlines()).strip(),
+        "comparisons_json": json.dumps(clean_plan["comparisons_json"], ensure_ascii=False, separators=(",", ":")),
+        "evidence_refs_json": json.dumps(clean_plan["evidence_refs_json"], ensure_ascii=False, separators=(",", ":")),
+        "rationale": " ".join(str(clean_plan["rationale"]).splitlines()).strip(),
     }
 
 
@@ -107,6 +128,8 @@ COMPLEX_QUESTION_MARKERS = (
     "start date",
     "review window",
     "settle in time",
+    "engagement target",
+    "contribution",
 )
 
 
@@ -356,6 +379,7 @@ class CampaignAgent:
         if final_plan is None:
             raise RuntimeError(f"Agent failed to produce any campaign plan for {case_id} within {max_turns} turns.")
 
+        final_plan = strip_tool_xml_artifacts(final_plan)
         if final_verification is None:
             final_verification = verify_plan(case_id, final_plan, self.db)
 
