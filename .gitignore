@@ -1,0 +1,27 @@
+# Generated submission artifacts (never commit)
+output.csv
+code.zip
+chat_transcript.zip
+log.txt
+agent-trace/
+agent-trace.zip
+submission-stage/
+
+# Secrets and environment config
+.env
+.env.*
+!.env.example
+!code/.env.example
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Large runtime outputs (packaged into code.zip, kept out of git)
+code/traces/
+code/checkpoints/
+code/cache/
