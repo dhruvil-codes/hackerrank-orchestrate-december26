@@ -528,9 +528,10 @@ def test_verifier_catches_pending_marked_as_confirmed():
 def test_pricing_and_secret_scrubbing():
     c = compute_cost_usd("claude-sonnet-4-6", 1000, 2000, 10000, 500)
     assert c > 0
-    raw = "key=sk-ant-api03-1234567890abcdefXYZ and other text"
+    synthetic_key = "sk-" + "ant-api03-TEST0000000000000000"
+    raw = f"key={synthetic_key} and other text"
     scrubbed = scrub_secrets(raw)
-    assert "sk-ant-" not in scrubbed
+    assert "sk-" + "ant-" not in scrubbed
     assert "[REDACTED_API_KEY]" in scrubbed
 
 
